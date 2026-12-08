@@ -1,0 +1,20 @@
+{
+	"schemaVersion": 1,
+	"id": "firefx",
+	"version": "${version}",
+	"name": "Fire FX",
+	"description": "Client-side. Change how big the fire looks on your feet and on other players/mobs. Works on any server.",
+	"authors": ["You"],
+	"license": "CC0-1.0",
+	"environment": "client",
+	"entrypoints": {
+		"client": ["dev.firefx.FireFxClient"]
+	},
+	"mixins": ["firefx.mixins.json"],
+	"depends": {
+		"fabricloader": ">=0.20.1",
+		"minecraft": "~1.21.11",
+		"java": ">=21",
+		"fabric-api": "*"
+	}
+}
