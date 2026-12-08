@@ -1,0 +1,389 @@
+name: build
+on: [push, workflow_dispatch]
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: write mod files
+        run: |
+          mkdir -p src/main/java/dev/firefx/mixin src/main/resources/assets/firefx/lang
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement {
+            repositories {
+              maven {
+                name = 'Fabric'
+                url = 'https://maven.fabricmc.net/'
+              }
+              mavenCentral()
+              gradlePluginPortal()
+            }
+          }
+          rootProject.name = 'firefx'
+          EOF
+
+          cat > gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx1G
+          org.gradle.parallel=true
+          org.gradle.configuration-cache=true
+          minecraft_version=1.21.11
+          loader_version=0.20.1
+          loom_version=1.19-SNAPSHOT
+          version=1.0.0
+          group=dev.firefx
+          fabric_api_version=0.141.7+1.21.11
+          EOF
+
+          cat > build.gradle <<'EOF'
+          plugins {
+            id 'net.fabricmc.fabric-loom-remap' version "${loom_version}"
+            id 'maven-publish'
+          }
+
+          repositories {
+          }
+
+          dependencies {
+            minecraft "com.mojang:minecraft:${project.minecraft_version}"
+            mappings loom.officialMojangMappings()
+            modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
+            modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
+          }
+
+          processResources {
+            def version = project.version
+            inputs.property "version", version
+            filesMatching("fabric.mod.json") {
+              expand "version": version
+            }
+          }
+
+          tasks.withType(JavaCompile).configureEach {
+            it.options.release = 21
+          }
+
+          java {
+            sourceCompatibility = JavaVersion.VERSION_21
+            targetCompatibility = JavaVersion.VERSION_21
+          }
+          EOF
+
+          cat > src/main/resources/fabric.mod.json <<'EOF'
+          {
+            "schemaVersion": 1,
+            "id": "firefx",
+            "version": "${version}",
+            "name": "Fire FX",
+            "description": "Client-side. Change how big the fire looks on your feet and on other players/mobs. Works on any server.",
+            "authors": ["You"],
+            "license": "CC0-1.0",
+            "environment": "client",
+            "entrypoints": {
+              "client": ["dev.firefx.FireFxClient"]
+            },
+            "mixins": ["firefx.mixins.json"],
+            "depends": {
+              "fabricloader": ">=0.20.1",
+              "minecraft": "~1.21.11",
+              "java": ">=21",
+              "fabric-api": "*"
+            }
+          }
+          EOF
+
+          cat > src/main/resources/firefx.mixins.json <<'EOF'
+          {
+            "required": true,
+            "package": "dev.firefx.mixin",
+            "compatibilityLevel": "JAVA_21",
+            "client": ["SubmitNodeCollectionMixin"],
+            "injectors": { "defaultRequire": 1 }
+          }
+          EOF
+
+          cat > src/main/resources/assets/firefx/lang/en_us.json <<'EOF'
+          {
+            "key.firefx.open": "Open Fire FX settings",
+            "key.category.firefx.main": "Fire FX"
+          }
+          EOF
+
+          cat > src/main/java/dev/firefx/FireFxClient.java <<'EOF'
+          package dev.firefx;
+
+          import com.mojang.blaze3d.platform.InputConstants;
+          import net.fabricmc.api.ClientModInitializer;
+          import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+          import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
+          import net.minecraft.client.KeyMapping;
+          import net.minecraft.client.Minecraft;
+          import net.minecraft.client.player.LocalPlayer;
+          import net.minecraft.client.renderer.entity.state.EntityRenderState;
+          import net.minecraft.resources.Identifier;
+          import net.minecraft.world.entity.EntityType;
+          import org.lwjgl.glfw.GLFW;
+
+          public class FireFxClient implements ClientModInitializer {
+            public static final String MOD_ID = "firefx";
+            private static KeyMapping openKey;
+
+            @Override
+            public void onInitializeClient() {
+              FireFxConfig.load();
+              KeyMapping.Category category = KeyMapping.Category.register(
+                  Identifier.fromNamespaceAndPath(MOD_ID, "main"));
+              openKey = KeyBindingHelper.registerKeyBinding(new KeyMapping(
+                  "key.firefx.open", InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_K, category));
+              ClientTickEvents.END_CLIENT_TICK.register(client -> {
+                while (openKey.consumeClick()) {
+                  if (client.screen == null) {
+                    client.setScreen(new FireFxScreen(null));
+                  }
+                }
+              });
+            }
+
+            public static boolean isSelf(EntityRenderState state) {
+              Minecraft mc = Minecraft.getInstance();
+              LocalPlayer me = mc.player;
+              if (me == null || state.entityType != EntityType.PLAYER) return false;
+              double dx = state.x - me.getX();
+              double dy = state.y - me.getY();
+              double dz = state.z - me.getZ();
+              return dx * dx + dz * dz < 0.64 && Math.abs(dy) < 1.2;
+            }
+          }
+          EOF
+
+          cat > src/main/java/dev/firefx/FireFxConfig.java <<'EOF'
+          package dev.firefx;
+
+          import com.google.gson.Gson;
+          import com.google.gson.GsonBuilder;
+          import net.fabricmc.loader.api.FabricLoader;
+          import java.io.IOException;
+          import java.nio.file.Files;
+          import java.nio.file.Path;
+
+          public class FireFxConfig {
+            private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
+            private static FireFxConfig instance = new FireFxConfig();
+
+            public boolean enabled = true;
+            public float selfWidth = 1.0f;
+            public float selfHeight = 1.0f;
+            public float selfOffsetY = 0.0f;
+            public boolean hideSelf = false;
+            public float othersWidth = 1.0f;
+            public float othersHeight = 1.0f;
+            public float othersOffsetY = 0.0f;
+            public boolean hideOthers = false;
+
+            public static FireFxConfig get() { return instance; }
+
+            private static Path path() {
+              return FabricLoader.getInstance().getConfigDir().resolve("firefx.json");
+            }
+
+            public static void load() {
+              try {
+                Path p = path();
+                if (Files.exists(p)) {
+                  FireFxConfig loaded = GSON.fromJson(Files.readString(p), FireFxConfig.class);
+                  if (loaded != null) instance = loaded;
+                }
+              } catch (Exception e) {
+                System.err.println("[firefx] could not read config: " + e);
+              }
+              instance.clamp();
+            }
+
+            public static void save() {
+              try {
+                instance.clamp();
+                Files.writeString(path(), GSON.toJson(instance));
+              } catch (IOException e) {
+                System.err.println("[firefx] could not save config: " + e);
+              }
+            }
+
+            public static void reset() { instance = new FireFxConfig(); }
+
+            private void clamp() {
+              selfWidth = c(selfWidth, 0.1f, 5f);
+              selfHeight = c(selfHeight, 0.1f, 5f);
+              selfOffsetY = c(selfOffsetY, -1.5f, 1.5f);
+              othersWidth = c(othersWidth, 0.1f, 5f);
+              othersHeight = c(othersHeight, 0.1f, 5f);
+              othersOffsetY = c(othersOffsetY, -1.5f, 1.5f);
+            }
+
+            private static float c(float v, float lo, float hi) {
+              return Math.max(lo, Math.min(hi, v));
+            }
+          }
+          EOF
+
+          cat > src/main/java/dev/firefx/mixin/SubmitNodeCollectionMixin.java <<'EOF'
+          package dev.firefx.mixin;
+
+          import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
+          import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+          import com.mojang.blaze3d.vertex.PoseStack;
+          import dev.firefx.FireFxClient;
+          import dev.firefx.FireFxConfig;
+          import net.minecraft.client.renderer.SubmitNodeCollection;
+          import net.minecraft.client.renderer.entity.state.EntityRenderState;
+          import org.joml.Quaternionf;
+          import org.spongepowered.asm.mixin.Mixin;
+
+          @Mixin(SubmitNodeCollection.class)
+          public class SubmitNodeCollectionMixin {
+
+            @WrapMethod(method = "submitFlame")
+            private void firefx$scaleFlame(PoseStack poseStack, EntityRenderState state, Quaternionf rotation,
+                                           Operation<Void> original) {
+              FireFxConfig c = FireFxConfig.get();
+              if (!c.enabled) {
+                original.call(poseStack, state, rotation);
+                return;
+              }
+              boolean self = FireFxClient.isSelf(state);
+              if (self ? c.hideSelf : c.hideOthers) {
+                return;
+              }
+              float w = self ? c.selfWidth : c.othersWidth;
+              float h = self ? c.selfHeight : c.othersHeight;
+              float y = self ? c.selfOffsetY : c.othersOffsetY;
+              if (w == 1.0f && h == 1.0f && y == 0.0f) {
+                original.call(poseStack, state, rotation);
+                return;
+              }
+              poseStack.pushPose();
+              poseStack.translate(0.0f, y, 0.0f);
+              poseStack.scale(w, h, w);
+              original.call(poseStack, state, rotation);
+              poseStack.popPose();
+            }
+          }
+          EOF
+
+          cat > src/main/java/dev/firefx/FireFxScreen.java <<'EOF'
+          package dev.firefx;
+
+          import net.minecraft.client.gui.components.AbstractSliderButton;
+          import net.minecraft.client.gui.components.Button;
+          import net.minecraft.client.gui.screens.Screen;
+          import net.minecraft.network.chat.Component;
+          import java.util.function.Consumer;
+          import java.util.function.Supplier;
+
+          public class FireFxScreen extends Screen {
+            private final Screen parent;
+
+            public FireFxScreen(Screen parent) {
+              super(Component.literal("Fire FX"));
+              this.parent = parent;
+            }
+
+            @Override
+            protected void init() {
+              FireFxConfig c = FireFxConfig.get();
+              int left = this.width / 2 - 155;
+              int right = this.width / 2 + 5;
+              int w = 150;
+              int y = this.height / 2 - 72;
+
+              this.addRenderableWidget(toggle(this.width / 2 - 155, y, 310, "Fire FX", () -> c.enabled, v -> c.enabled = v));
+              y += 24;
+              this.addRenderableWidget(new FxSlider(left, y, w, 20, "You: width", 0.1f, 5f, c.selfWidth, v -> c.selfWidth = v));
+              this.addRenderableWidget(new FxSlider(right, y, w, 20, "Others: width", 0.1f, 5f, c.othersWidth, v -> c.othersWidth = v));
+              y += 24;
+              this.addRenderableWidget(new FxSlider(left, y, w, 20, "You: height", 0.1f, 5f, c.selfHeight, v -> c.selfHeight = v));
+              this.addRenderableWidget(new FxSlider(right, y, w, 20, "Others: height", 0.1f, 5f, c.othersHeight, v -> c.othersHeight = v));
+              y += 24;
+              this.addRenderableWidget(new FxSlider(left, y, w, 20, "You: up/down", -1.5f, 1.5f, c.selfOffsetY, v -> c.selfOffsetY = v));
+              this.addRenderableWidget(new FxSlider(right, y, w, 20, "Others: up/down", -1.5f, 1.5f, c.othersOffsetY, v -> c.othersOffsetY = v));
+              y += 24;
+              this.addRenderableWidget(toggle(left, y, w, "Hide fire on you", () -> c.hideSelf, v -> c.hideSelf = v));
+              this.addRenderableWidget(toggle(right, y, w, "Hide fire on others", () -> c.hideOthers, v -> c.hideOthers = v));
+              y += 24;
+              this.addRenderableWidget(Button.builder(Component.literal("Reset"), b -> {
+                FireFxConfig.reset();
+                this.minecraft.setScreen(new FireFxScreen(this.parent));
+              }).bounds(left, y, w, 20).build());
+              this.addRenderableWidget(Button.builder(Component.literal("Done"), b -> this.onClose())
+                  .bounds(right, y, w, 20).build());
+            }
+
+            @Override
+            public void onClose() {
+              FireFxConfig.save();
+              this.minecraft.setScreen(this.parent);
+            }
+
+            private static Button toggle(int x, int y, int width, String label, Supplier<Boolean> getter, Consumer<Boolean> setter) {
+              return Button.builder(text(label, getter.get()), b -> {
+                boolean next = !getter.get();
+                setter.accept(next);
+                b.setMessage(text(label, next));
+              }).bounds(x, y, width, 20).build();
+            }
+
+            private static Component text(String label, boolean on) {
+              return Component.literal(label + ": " + (on ? "ON" : "OFF"));
+            }
+
+            private static class FxSlider extends AbstractSliderButton {
+              private final String label;
+              private final float min;
+              private final float max;
+              private final Consumer<Float> setter;
+
+              FxSlider(int x, int y, int width, int height, String label, float min, float max, float current, Consumer<Float> setter) {
+                super(x, y, width, height, Component.empty(), (current - min) / (max - min));
+                this.label = label;
+                this.min = min;
+                this.max = max;
+                this.setter = setter;
+                this.updateMessage();
+              }
+
+              private float real() {
+                return this.min + (float) ((this.max - this.min) * this.value);
+              }
+
+              @Override
+              protected void updateMessage() {
+                if (this.label == null) return;
+                this.setMessage(Component.literal(this.label + ": " + String.format("%.2f", real())));
+              }
+
+              @Override
+              protected void applyValue() {
+                this.setter.accept(real());
+              }
+            }
+          }
+          EOF
+
+      - name: setup jdk
+        uses: actions/setup-java@v5
+        with:
+          java-version: '25'
+          distribution: 'microsoft'
+
+      - name: setup gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: '9.8.2'
+
+      - name: build
+        run: gradle build
+
+      - name: upload jar
+        uses: actions/upload-artifact@v7
+        with:
+          name: firefx
+          path: build/libs/*.jar
